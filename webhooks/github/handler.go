@@ -49,6 +49,22 @@ func (h WebhookHandler) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var repoName, repoFullName string
+	switch e := event.(type) {
+	case *github.PushEvent:
+		repoName, repoFullName = e.GetRepo().GetName(), e.GetRepo().GetFullName()
+	case *github.CreateEvent:
+		repoName, repoFullName = e.GetRepo().GetName(), e.GetRepo().GetFullName()
+	case *github.DeleteEvent:
+		repoName, repoFullName = e.GetRepo().GetName(), e.GetRepo().GetFullName()
+	}
+
+	if h.config.IsRepositoryIgnored(repoName, repoFullName) {
+		log.Debug().Str("repo", repoFullName).Msg("[GitHub] Ignored event from ignored repository")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	switch e := event.(type) {
 	case *github.PushEvent:
 		err = h.handlePushEvent(e)

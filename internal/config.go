@@ -3,6 +3,7 @@ package internal
 import (
 	"errors"
 	"simplerick/internal/env"
+	"strings"
 )
 
 type SentryWebhookConfig struct {
@@ -14,6 +15,16 @@ type GithubWebhookConfig struct {
 	Secret              []byte
 	ChangelogWebhookUrl string
 	ReleasesWebhookUrl  string
+	// IgnoredRepositories holds lowercased repository names ("infrastructure")
+	// or full names ("bf3rm/infrastructure") whose events are dropped.
+	IgnoredRepositories map[string]struct{}
+}
+
+// IsRepositoryIgnored reports whether events for the repository should be dropped.
+func (c GithubWebhookConfig) IsRepositoryIgnored(name, fullName string) bool {
+	_, byName := c.IgnoredRepositories[strings.ToLower(name)]
+	_, byFullName := c.IgnoredRepositories[strings.ToLower(fullName)]
+	return byName || byFullName
 }
 
 func ProvideSentryWebhookConfig() (SentryWebhookConfig, error) {
@@ -40,5 +51,12 @@ func ProvideGithubWebhookConfig() (GithubWebhookConfig, error) {
 		return GithubWebhookConfig{}, errors.New("environment variable GITHUB_RELEASES_WEBHOOK_URL is not set")
 	}
 
-	return GithubWebhookConfig{secret, changelogWebhookUrl, releasesWebhookUrl}, nil
+	ignoredRepositories := map[string]struct{}{}
+	for _, repo := range strings.Split(env.GetString("GITHUB_IGNORED_REPOSITORIES", "Infrastructure"), ",") {
+		if repo = strings.ToLower(strings.TrimSpace(repo)); repo != "" {
+			ignoredRepositories[repo] = struct{}{}
+		}
+	}
+
+	return GithubWebhookConfig{secret, changelogWebhookUrl, releasesWebhookUrl, ignoredRepositories}, nil
 }
