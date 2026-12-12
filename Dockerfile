@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 ## Build
-FROM golang:1.16-buster AS build
+FROM golang:1.27.5-trixie AS build
 
 WORKDIR /src
 
