@@ -76,7 +76,7 @@ func (e *Executor) enqueue(url string, payload WebhookPayload, opts ...EnqueueOp
 func newQueue(url string, tracker *Tracker) executorQueue {
 	return executorQueue{
 		url:     url,
-		queue:   make(chan *executorTask),
+		queue:   make(chan *executorTask, 100),
 		tracker: tracker,
 	}
 }
@@ -100,12 +100,16 @@ func (q executorQueue) start() {
 	for {
 		select {
 		case task := <-q.queue:
-			q.processTask(task)
+			// The same task again, not back into the queue: this is the only reader of the queue, so it would wait for
+			// itself, and the message would lose its place.
+			for q.processTask(task) {
+			}
 		}
 	}
 }
 
-func (q executorQueue) processTask(task *executorTask) {
+// processTask sends the message once. It waits and returns true if Discord limited the rate and it should be sent again.
+func (q executorQueue) processTask(task *executorTask) (again bool) {
 	task.attempts++
 
 	log.Debug().
@@ -174,21 +178,24 @@ processRes:
 
 	if !isSuccessHttpCode(res.StatusCode) {
 		if res.StatusCode == http.StatusTooManyRequests {
-			resetTime, err := getRateLimitResetTime(res)
+			wait, err := getRateLimitWait(res, time.Now())
 			if err != nil {
 				log.Error().Err(err).Msg("[Discord] Got rate limited and expected rate limit headers to be set")
 				return
 			}
-			resetAfter := resetTime.Sub(time.Now())
+			if task.attempts >= task.maxAttempts {
+				log.Error().
+					Str("task", task.id.String()).
+					Int("attempt", task.attempts).
+					Msg("[Discord] Got rate limited too often, dropping the message")
+				return
+			}
 			log.Warn().
 				Str("task", task.id.String()).
 				Int("attempt", task.attempts).
-				Msgf("[Discord] Got rate limited, re-queueing in %s", resetAfter)
-
-			if resetAfter > 0 {
-				time.Sleep(resetAfter)
-			}
-			q.enqueue(task)
+				Msgf("[Discord] Got rate limited, sending again in %s", wait)
+			time.Sleep(wait)
+			return true
 		} else {
 			log.Error().
 				Str("task", task.id.String()).
@@ -215,20 +222,21 @@ processRes:
 		Str("task", task.id.String()).
 		Int("attempt", task.attempts).
 		Msg("[Discord] Successfully processed task")
+	return
 }
 
-func getRateLimitResetTime(res *http.Response) (time.Time, error) {
-	resetTimeStr := res.Header.Get("x-ratelimit-reset")
-	if len(resetTimeStr) == 0 {
-		return time.Time{}, errors.New("expected an x-ratelimit-reset header")
+// getRateLimitWait returns how long Discord wants us to wait. A global rate limit only has Retry-After. The time of the
+// reset has decimals in newer versions of the API.
+func getRateLimitWait(res *http.Response, now time.Time) (time.Duration, error) {
+	if after, err := strconv.ParseFloat(res.Header.Get("Retry-After"), 64); err == nil {
+		return time.Duration(after * float64(time.Second)), nil
 	}
 
-	resetTime, err := strconv.ParseInt(resetTimeStr, 10, 64)
+	reset, err := strconv.ParseFloat(res.Header.Get("X-RateLimit-Reset"), 64)
 	if err != nil {
-		return time.Time{}, err
+		return 0, errors.New("expected a Retry-After or X-RateLimit-Reset header")
 	}
-
-	return time.Unix(resetTime, 0), nil
+	return max(0, time.UnixMilli(int64(reset*1000)).Sub(now)), nil
 }
 
 func isSuccessHttpCode(statusCode int) bool {
