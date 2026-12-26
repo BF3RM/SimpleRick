@@ -11,7 +11,9 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 go build -o /simplerick
+RUN go test ./...
+# Blacksmith's checkout keeps git objects outside the build context, so Go can't read the commit.
+RUN CGO_ENABLED=0 go build -buildvcs=false -o /simplerick
 
 ## Deploy
 FROM gcr.io/distroless/static-debian12
